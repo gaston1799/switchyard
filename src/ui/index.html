@@ -1100,6 +1100,7 @@
 
     function updateEffortChoices() {
       const supported = selectedBackend !== "api" ? []
+        : selectedProvider === "local" ? ["medium", "xhigh"]
         : selectedProvider === "reflection" ? ["low", "medium", "high", "xhigh", "max"]
         : ["high", "max"];
       effortMenuEl.hidden = supported.length === 0;

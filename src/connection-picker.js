@@ -5,6 +5,7 @@ import { fetchProviderModelCatalog, contextLimitFor, hasKnownContextLimit, provi
 import { priceModelChoices, PRICING_CHECKED } from './model-pricing.js';
 
 export const CONNECTIONS = [
+  { id: 'local', label: 'Local / Bonsai', description: 'llama.cpp Chat Completions server · optional API key' },
   { id: 'codex', label: 'ChatGPT / Codex', description: 'Use your signed-in Codex account' },
   { id: 'claude', label: 'Claude Code', description: 'Use your signed-in Claude account' },
   { id: 'deepseek', label: 'DeepSeek', description: 'API key' },
@@ -18,12 +19,12 @@ export async function discoverModels(opts, activeRpc = null) {
   const backend = opts.backend || 'api';
   if (backend === 'api') {
     const key = await getProviderApiKey(opts.provider);
-    if (!key) throw new Error(`No ${providerConfig(opts.provider).label} API key configured. Run switchyard config set-${opts.provider === 'deepseek' ? '' : `${opts.provider}-`}key <key>, then retry.`);
+    if (!key && opts.provider !== 'local') throw new Error(`No ${providerConfig(opts.provider).label} API key configured. Run switchyard config set-${opts.provider === 'deepseek' ? '' : `${opts.provider}-`}key <key>, then retry.`);
     const models = await fetchProviderModelCatalog(opts.provider, key, { baseUrl: opts.baseUrl });
     if (!models) throw new Error('The provider model catalog is unavailable. Retry later or enter a model ID manually.');
     return models.map(model => ({ ...model, description: [
       model.description,
-      !/Context:/.test(model.description) && hasKnownContextLimit(model.id) ? `Context: ${contextLimitFor(opts.provider, model.id).toLocaleString('en-US')} tokens (vendor reference)` : '',
+      opts.provider === 'local' ? `Serving context: ${opts.contextLimit || contextLimitFor('local', model.id)} tokens; must match your server` : !/Context:/.test(model.description) && hasKnownContextLimit(model.id) ? `Context: ${contextLimitFor(opts.provider, model.id).toLocaleString('en-US')} tokens (vendor reference)` : '',
       model.id === opts.model ? 'Current model' : ''
     ].filter(Boolean).join(' · ') }));
   }
@@ -75,7 +76,8 @@ export async function chooseModel(opts, choose, prompt, notice, activeRpc = null
 export function applyApiModel(opts, session, provider, model, contextLimitFor) {
   opts.backend = 'api'; opts.provider = provider; opts.model = model;
   opts.baseUrl = provider === session.provider ? opts.baseUrl : providerConfig(provider).baseUrl;
-  opts.contextLimit = contextLimitFor(provider, model);
+  opts.contextLimit = provider === 'local' && session.provider === 'local' ? opts.contextLimit : contextLimitFor(provider, model);
+  if (provider === 'local' && !opts.maxTokensExplicit) opts.maxTokens = 4096;
   opts.balanceFallbackUsed = false;
   session.provider = provider; session.model = model; session.baseUrl = opts.baseUrl;
   session.config.provider = provider; session.config.contextLimit = opts.contextLimit;

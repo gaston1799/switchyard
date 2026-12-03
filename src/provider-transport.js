@@ -8,7 +8,7 @@ import { isMultimodalResult, modelCapabilities, multimodalText } from './multimo
 export function providerHeaders(provider, apiKey) {
   return {
     "Content-Type": "application/json",
-    Authorization: `Bearer ${apiKey}`,
+    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
     ...(normalizeProvider(provider) === "anthropic" ? { "anthropic-version": "2023-06-01" } : {})
   };
 }
@@ -154,7 +154,14 @@ export function buildProviderRequest(opts, messages, { apiKey, stream = false, t
     endpoint = "chat/completions";
     body = { model, stream, max_tokens: opts.maxTokens || 16384,
       messages: compatibleChatMessages(messages, provider, model) };
-    if (provider === 'reflection') {
+    if (provider === 'local') {
+      // llama.cpp uses template kwargs rather than DeepSeek's thinking object.
+      body.chat_template_kwargs = { enable_thinking: opts.thinking !== 'disabled' && !opts.compactionRequest };
+      body.reasoning_effort = opts.effort === 'medium' ? 'medium' : 'xhigh';
+      const thinking = body.chat_template_kwargs.enable_thinking;
+      Object.assign(body, { temperature: thinking ? 1.0 : 0.7, top_p: thinking ? 0.95 : 0.8,
+        top_k: 20, min_p: 0, presence_penalty: thinking ? 0 : 1.5, repeat_penalty: 1.0 });
+    } else if (provider === 'reflection') {
       // Beam always reasons; low is the supported minimum when the user turns
       // visible reasoning off. The runtime still controls whether it is shown.
       body.reasoning_effort = opts.thinking === 'disabled' ? 'low' : (opts.effort || 'medium');

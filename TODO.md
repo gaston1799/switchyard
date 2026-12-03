@@ -1,5 +1,13 @@
 # DeepSeek Watch TODO
 
+## Local Bonsai 2.5 support (2026-12-03)
+
+- [x] Local Chat Completions provider, optional authentication, model discovery, Bonsai sampling/thinking, and local LLM compaction.
+- [x] Preserve configured serving endpoint/context in workers; admit configured local models to Jev routing with no API token charge and context checks.
+- [x] CLI integration checks with a streamed tool round trip and a real detached worker against a mock local server; provider, routing, and compaction regression checks.
+- [ ] Validate real Bonsai on the release PC: model/runtime version, VRAM, prompt processing, decode speed, tool reliability, compaction and sequential worker execution. See docs/local-models.md.
+- [ ] Build and publish the release from the release PC after real-model validation. No hardware benchmark or GPU-memory guarantee follows from the mock checks.
+
 ## Next update: durable orchestration and measured routing (2026-12-01)
 
 - [ ] Finish and release the existing Jev integration; preserve token-tested availability and human authority.

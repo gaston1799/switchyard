@@ -40,6 +40,7 @@ use supported callbacks, waits or polling through the same watcher. See the
 - **Claude fallback** — `dsd` falls back to `claude -p` if DeepSeek is unavailable
 - **Dependency-light CLI** — core agent tools use built-in Node APIs; Electron is used only for `d -ui`
 - **OpenAI-compatible** — point at any compatible endpoint via `--base-url`
+- **Local Bonsai** — select `--provider local` for a llama.cpp Chat Completions server, optional authentication, and deployment-specific context limits. See [local model setup](docs/local-models.md).
 - **Provider adapters** — DeepSeek/GLM/Reflection chat completions, Claude Messages, and GPT Responses; use `--provider deepseek|glm|anthropic|openai|reflection`. `claude` and `gpt` are accepted aliases.
 - **Automatic prompt caching** — Claude automatic cache control, implicit caching on the other providers, and normalized input/cache-read/cache-write/output usage.
 - **Automatic context compaction** — provider/model budgets, a replaced prefix summary, 15 complete tool-safe turns, and bounded deterministic fallback.

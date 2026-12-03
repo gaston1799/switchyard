@@ -1,4 +1,8 @@
 export const PROVIDERS = {
+  local: {
+    label: "Local / Bonsai", envKey: "LOCAL_API_KEY", protocol: "chat",
+    baseUrl: "http://127.0.0.1:8080/v1", model: "bonsai", contextLimit: 65_536
+  },
   deepseek: {
     label: "DeepSeek",
     envKey: "DEEPSEEK_API_KEY",
@@ -35,7 +39,27 @@ export function normalizeProvider(provider) {
 }
 
 export function providerConfig(provider) {
-  return PROVIDERS[normalizeProvider(provider)];
+  const normalized = normalizeProvider(provider);
+  if (normalized === 'local') return { ...PROVIDERS.local,
+    baseUrl: process.env.LOCAL_BASE_URL || PROVIDERS.local.baseUrl,
+    model: process.env.LOCAL_MODEL || PROVIDERS.local.model,
+    contextLimit: localContextLimit() };
+  return PROVIDERS[normalized];
+}
+
+// Deployment limit, not the checkpoint's theoretical training window.
+export function localContextLimit() {
+  const value = process.env.LOCAL_CONTEXT_LIMIT;
+  if (!value) return PROVIDERS.local.contextLimit;
+  const limit = Number(value);
+  if (!Number.isSafeInteger(limit) || limit < 2000) throw new Error('LOCAL_CONTEXT_LIMIT must be an integer >= 2000 matching the inference server.');
+  return limit;
+}
+
+export function workerConnectionOptions(provider, model, parent = {}) {
+  const same = provider === parent.provider;
+  return { baseUrl: same && parent.baseUrl ? parent.baseUrl : providerConfig(provider).baseUrl,
+    contextLimit: provider === 'local' && same && parent.contextLimit ? parent.contextLimit : contextLimitFor(provider, model) };
 }
 
 /**
@@ -199,6 +223,7 @@ export const UNKNOWN_MODEL_CONTEXT_LIMIT = 131_072;
 
 export function contextLimitFor(provider, model) {
   const normalized = normalizeProvider(provider);
+  if (normalized === 'local') return localContextLimit();
   const name = String(model || providerConfig(normalized).model).toLowerCase();
   const exact = MODEL_CONTEXT_LIMITS.get(name);
   if (exact !== undefined) return exact;
@@ -227,7 +252,7 @@ export function hasKnownContextLimit(model) {
 export async function fetchProviderModelCatalog(provider, apiKey, { timeoutMs = 15_000, baseUrl, fetchImpl = fetch } = {}) {
   const normalized = normalizeProvider(provider);
   const endpoint = String(baseUrl || providerConfig(normalized).baseUrl).replace(/\/$/, "");
-  if (!apiKey) return null;
+  if (!apiKey && normalized !== 'local') return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -236,7 +261,7 @@ export async function fetchProviderModelCatalog(provider, apiKey, { timeoutMs = 
     for (let page = 0; page < 20; page++) {
       const query = normalized === "anthropic" ? `?limit=100${after ? `&after_id=${encodeURIComponent(after)}` : ""}` : (after ? `?after=${encodeURIComponent(after)}` : "");
       const response = await fetchImpl(`${endpoint}/models${query}`, {
-        headers: { authorization: `Bearer ${apiKey}`, ...(normalized === "anthropic" ? { "x-api-key": apiKey, "anthropic-version": "2023-06-01" } : {}) },
+        headers: { ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}), ...(normalized === "anthropic" ? { "x-api-key": apiKey, "anthropic-version": "2023-06-01" } : {}) },
         signal: controller.signal
       });
       if (!response.ok) return null;

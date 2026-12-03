@@ -180,7 +180,7 @@ export function summaryOptions(opts) {
 export async function summarizeWithLlm(opts, transcript, hooks = {}) {
   const requestOpts = summaryOptions(opts);
   const apiKey = hooks.apiKey ?? await getProviderApiKey(requestOpts.provider);
-  if (!apiKey) throw new Error(`No ${providerConfig(requestOpts.provider).label} API key found for context compaction.`);
+  if (!apiKey && requestOpts.provider !== 'local') throw new Error(`No ${providerConfig(requestOpts.provider).label} API key found for context compaction.`);
   const attempts = Math.min(Math.max(Number(opts.compactRetryAttempts) || 2, 1), 3);
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const controller = new AbortController();

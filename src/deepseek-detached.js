@@ -23,7 +23,7 @@ Options:
   --prompt-file <file>      Read prompt content from a file.
   --stdin                   Read prompt content from stdin.
   -o, --output <file>       Markdown output file. Default: ${DEFAULT_OUTPUT}
-  --provider <deepseek|glm|anthropic|openai|reflection> Model provider. Default: deepseek
+  --provider <deepseek|glm|anthropic|openai|reflection|local> Model provider. Default: deepseek
   --model <name>            Model (provider default)
   --base-url <url>          OpenAI-compatible base URL (provider default)
   --effort <high|max>       Reasoning effort. Default: high
@@ -96,6 +96,7 @@ function parseArgs(argv) {
     else throw new Error(`Unknown argument: ${arg}`);
   }
 
+  if (opts.provider === 'local' && !argv.includes('--max-tokens')) opts.maxTokens = 4096;
   return opts;
 }
 
@@ -110,7 +111,8 @@ function validateOpts(opts) {
   if (!Number.isInteger(opts.retryDelay) || opts.retryDelay < 100) throw new Error("--retry-delay must be at least 100 ms.");
   if (!Number.isInteger(opts.retryMaxDelay) || opts.retryMaxDelay < opts.retryDelay) throw new Error("--retry-max-delay must be >= --retry-delay.");
   if (!["enabled", "disabled"].includes(opts.thinking)) throw new Error("--thinking must be enabled or disabled.");
-  if (!["high", "max"].includes(opts.effort)) throw new Error("--effort must be high or max.");
+  const efforts = opts.provider === 'local' ? ['medium', 'xhigh', 'high', 'max'] : ['high', 'max'];
+  if (!efforts.includes(opts.effort)) throw new Error(`--effort must be ${efforts.join(' or ')}.`);
 }
 
 async function loadPrompt(opts) {
@@ -175,7 +177,7 @@ async function spawnDetached(opts) {
 async function callDeepSeek(opts, prompt) {
   const provider = providerConfig(opts.provider);
   const apiKey = await getProviderApiKey(opts.provider);
-  if (!apiKey) throw new Error(`No ${provider.label} API key found. Run: dsw config set-${opts.provider === "deepseek" ? "" : `${opts.provider}-`}key <key>`);
+  if (!apiKey && opts.provider !== 'local') throw new Error(`No ${provider.label} API key found. Run: dsw config set-${opts.provider === "deepseek" ? "" : `${opts.provider}-`}key <key>`);
 
   // Retry transient fetch failures (network blips, timeouts, HTTP 429/5xx)
   // with exponential backoff instead of crashing. --retry-attempts 0 keeps

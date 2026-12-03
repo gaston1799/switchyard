@@ -9,8 +9,10 @@ export function eligibleModels(candidates, { messages = [], tools = [], outputTo
   const inputTokens = Math.ceil((estimateContextTokens(messages) + estimateTokens(JSON.stringify(tools))) * 1.2);
   return candidates.flatMap(candidate => {
     const { provider, model } = candidate;
-    if (!hasKnownContextLimit(model) || (vision && !modelCapabilities(provider, model).vision)) return [];
-    const contextLimit = contextLimitFor(provider, model);
+    if ((provider !== 'local' && !hasKnownContextLimit(model)) || (vision && !modelCapabilities(provider, model).vision)) return [];
+    const contextLimit = provider === 'local' ? candidate.contextLimit : contextLimitFor(provider, model);
+    // Local candidates must carry the actual serving limit, never a model-name guess.
+    if (!Number.isSafeInteger(contextLimit) || contextLimit < 2000) return [];
     if (inputTokens + outputTokens + Math.max(1024, Math.ceil(contextLimit * 0.05)) > contextLimit) return [];
     const price = modelPrice(provider, model, { inputTokens });
     // Unknown prices are excluded from cost-based automatic selection.

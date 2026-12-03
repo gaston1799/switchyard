@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { deepSeekHttpError } from "./api-error.js";
 import { isRetryableFetchError, retryBackoffMs } from "./fetch-retry.js";
 import { configPath, getDeepSeekApiKey, getProviderApiKey, readConfig, setProviderApiKey, writeConfig } from "./config.js";
-import { contextLimitFor, fetchProviderModels, hasKnownContextLimit, normalizeProvider, PROVIDERS, providerConfig } from "./providers.js";
+import { contextLimitFor, fetchProviderModels, hasKnownContextLimit, normalizeProvider, PROVIDERS, providerConfig, workerConnectionOptions } from "./providers.js";
 import { providerStream } from "./provider-transport.js";
 import { DEEPSEEK_TOP_UP_URL, getProviderBalance, isBelowMinimum } from "./provider-balance.js";
 import { deepSeekBudget, formatBudget, unavailableBudget, upsertBudgetContext } from './provider-budget.js';
@@ -143,7 +143,7 @@ Options:
   --list-skills                List discovered local skills and exit.
   --skill-root also selects the canonical DeepSeek root for switchyard skill install/create/remove/sync.
   --backend <api|codex|claude>  Execution engine; codex/claude use signed-in CLI accounts.
-  --provider <deepseek|glm|anthropic|openai|reflection>    Model provider. Default: deepseek
+  --provider <deepseek|glm|anthropic|openai|reflection|local>    Model provider. Default: deepseek
   --balance-fallback <provider> On HTTP 402, retry with this configured provider (for example: glm).
   --model <name>               Model (selected provider's default)
   --base-url <url>             Provider API base URL (provider default)
@@ -206,6 +206,7 @@ function parseArgs(argv) {
     effort: "high",
     thinking: "enabled",
     maxTokens: 16384,
+    maxTokensExplicit: argv.includes('--max-tokens'),
     timeout: 600000,
     retryAttempts: Number.parseInt(process.env.DEEPSEEK_RETRY_ATTEMPTS || "0", 10),
     retryDelay: Number.parseInt(process.env.DEEPSEEK_RETRY_DELAY || "1000", 10),
@@ -343,7 +344,8 @@ function validateOpts(opts) {
   }
   if (promptSources > 1) throw new Error("Use only one prompt source.");
   if (!["enabled", "disabled"].includes(opts.thinking)) throw new Error("--thinking must be enabled or disabled.");
-  const validEfforts = normalizeProvider(opts.provider) === "reflection"
+  if (opts.provider === 'local' && !opts.maxTokensExplicit) opts.maxTokens = 4096;
+  const validEfforts = opts.provider === 'local' ? ["medium", "xhigh", "high", "max"] : normalizeProvider(opts.provider) === "reflection"
     ? ["low", "medium", "high", "xhigh", "max"]
     : ["high", "max"];
   if (!validEfforts.includes(opts.effort)) throw new Error(`--effort must be ${validEfforts.join(" or ")} for ${normalizeProvider(opts.provider)}.`);
@@ -4407,7 +4409,7 @@ async function runTool(opts, name, args) {
     return jsonResult(await compactAgentSession(opts, args));
   }
 
-  if (name === "list_models") return jsonResult(await listProviderModels(args));
+  if (name === "list_models") return jsonResult(await listProviderModels(args, opts));
   if (name === "spawn_agent") return jsonResult(await spawnSwarmAgent(opts, args, { resume: false }));
   if (name === "resume_agent") return jsonResult(await spawnSwarmAgent(opts, args, { resume: true }));
 
@@ -5482,7 +5484,7 @@ function reportTokenUsage(opts, usage) {
 async function streamChat(opts, messages, toolsEnabled = opts.tools, forcedToolName = "") {
   let apiKey = await getProviderApiKey(opts.provider);
   let provider = providerConfig(opts.provider);
-  if (!apiKey) throw new Error(`No ${provider.label} API key found. Run: switchyard config set-${opts.provider === "deepseek" ? "" : `${opts.provider}-`}key <key>`);
+  if (!apiKey && opts.provider !== 'local') throw new Error(`No ${provider.label} API key found. Run: switchyard config set-${opts.provider === "deepseek" ? "" : `${opts.provider}-`}key <key>`);
 
   // One attempt per iteration. Transient failures (network blips, per-attempt
   // timeouts, HTTP 429/5xx) retry with exponential backoff instead of taking
@@ -5754,7 +5756,7 @@ async function assertModelAvailable(provider, model) {
   }
 }
 
-async function listProviderModels(args) {
+async function listProviderModels(args, opts = {}) {
   const providers = args?.provider
     ? [normalizeProvider(args.provider)]
     : Object.keys(PROVIDERS);
@@ -5765,8 +5767,8 @@ async function listProviderModels(args) {
     out[provider] = models
       ? models.map((model) => ({
           model,
-          context_limit: contextLimitFor(provider, model),
-          context_limit_known: hasKnownContextLimit(model)
+          context_limit: workerConnectionOptions(provider, model, opts).contextLimit,
+          context_limit_known: provider === 'local' || hasKnownContextLimit(model)
         }))
       : { error: "catalog unavailable — the key may be unset or the models endpoint unreachable" };
   }
@@ -5808,9 +5810,11 @@ async function spawnSwarmAgent(opts, args, { resume }) {
     if (!opts.jev?.publicStatus().available) throw new Error('Auto model selection requires a tested Jev token.');
     const candidates = [];
     for (const p of args.provider ? [provider] : Object.keys(PROVIDERS)) {
-      if (!await getProviderApiKey(p)) continue;
+      // Local inference joins auto routing only when explicitly selected/configured.
+      if (p === 'local' ? !(args.provider === 'local' || opts.provider === 'local' || process.env.LOCAL_BASE_URL) : !await getProviderApiKey(p)) continue;
       for (const m of await loadProviderModelCatalog(p, p === opts.provider ? { baseUrl: opts.baseUrl } : {}) || []) {
-        candidates.push({ provider: p, model: m });
+        candidates.push({ provider: p, model: m,
+          ...(p === 'local' ? { contextLimit: workerConnectionOptions(p, m, opts).contextLimit } : {}) });
       }
     }
     const routed = await routeModel(opts.jev, candidates, prompt,
@@ -5824,6 +5828,13 @@ async function spawnSwarmAgent(opts, args, { resume }) {
       contextLimit: routed.contextLimit, inputTokens: routed.inputTokens });
   }
   await assertModelAvailable(provider, model);
+  let connection = workerConnectionOptions(provider, model, opts);
+  if (resume && provider === 'local' && existing?.session) {
+    const saved = JSON.parse(await readFile(existing.session, 'utf8'));
+    if (saved.provider === 'local') connection = workerConnectionOptions(provider, model,
+      { provider, baseUrl: saved.baseUrl, contextLimit: saved.config?.contextLimit });
+  }
+  const workerMaxTokens = provider === 'local' ? Math.min(opts.maxTokens || 4096, Math.floor(connection.contextLimit / 4)) : opts.maxTokens || 16384;
   const permission = String(args.permission || "full");
   const coordDir = String(opts.coordDir || coordinationRoot());
   const cwd = String(process.cwd()).replace(/'/g, "''");
@@ -5844,8 +5855,8 @@ async function spawnSwarmAgent(opts, args, { resume }) {
     "--model", model,
     "--coord-dir", coordDir,
     ...(resume && existing?.session ? ["--resume", "--session", existing.session] : []),
-    ...(provider === opts.provider && opts.baseUrl ? ["--base-url", opts.baseUrl] : []),
-    "--max-tokens", String(opts.maxTokens || 16384),
+    "--base-url", connection.baseUrl,
+    "--max-tokens", String(workerMaxTokens),
     ...(opts.maxToolTurns != null ? ["--max-tool-turns", String(opts.maxToolTurns)] : []),
     "--permission", permission,
     "--compact-keep-recent", String(opts.compactKeepRecent || 15),
@@ -5858,7 +5869,7 @@ async function spawnSwarmAgent(opts, args, { resume }) {
     // coordinator's limit gave a 200K worker a 1M budget when a DeepSeek
     // coordinator spawned a GLM one, so auto-compaction would not have fired
     // until long past the point the model could still answer.
-    "--compact-limit", String(contextLimitFor(provider, model)),
+    "--compact-limit", String(connection.contextLimit),
     "-p", prompt
   ];
   const child = spawn(nodeExe, selfLaunchArgs(workerArgs), { cwd: resume ? existing.workspace || process.cwd() : process.cwd(), detached: true, stdio: "ignore", windowsHide: true });
@@ -6519,7 +6530,7 @@ async function handleApiSlash(opts, session, text) {
         provider = await choose("API provider", "The conversation will be sent to this provider.", CONNECTIONS.filter(c => !["codex", "claude"].includes(c.id)));
         if (!provider) return true;
       }
-      if (!await getProviderApiKey(provider)) throw new Error(`Configure the ${provider} API key before switching.`);
+      if (provider !== 'local' && !await getProviderApiKey(provider)) throw new Error(`Configure the ${provider} API key before switching.`);
       const target = { ...opts, provider, backend: "api", baseUrl: provider === opts.provider ? opts.baseUrl : providerConfig(provider).baseUrl };
       const model = command.name === "model" && command.argument ? command.argument : await chooseModel(target, choose, ask, notice);
       if (!model) return true;
@@ -6915,6 +6926,8 @@ async function run() {
   opts.coordDir = coordinationRoot(opts.coordDir || resumedSession?.config?.coordDir);
   if (opts.contextLimit === null) opts.contextLimit = contextLimitFor(opts.provider, opts.model);
 
+  if (opts.provider === 'local' && !opts.maxTokensExplicit) opts.maxTokens = 4096;
+
   // Discover this provider's models once per session. Runs here rather than
   // lazily so it also happens on resume: a resumed agent is a new process and
   // must see models released since it last ran. Failure is non-fatal by
@@ -6924,7 +6937,7 @@ async function run() {
   opts.jev = await loadJev({ token: process.env.TYPESAFE_API_KEY || jevConfig.jevApiKey });
   opts.jevAutoApproveRoutine = jevConfig.jevAutoApproveRoutine === true;
   await refreshApiBudget(opts, { force: true });
-  if (!hasKnownContextLimit(opts.model)) {
+  if (opts.provider !== 'local' && !hasKnownContextLimit(opts.model)) {
     process.stderr.write(
       `[dsw] no context window is recorded for '${opts.model}'; assuming ${opts.contextLimit} tokens. `
       + `Auto-compaction will run earlier than necessary rather than later than safe.

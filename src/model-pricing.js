@@ -122,6 +122,7 @@ const rates = {
 
 export function modelPrice(provider, id, { inputTokens = 0 } = {}) {
   const normalized = normalizeProvider(provider);
+  if (normalized === 'local') return { input: 0, cached: 0, output: 0, source: 'Local inference: no API token charge; hardware and electricity excluded', checked: 'deployment' };
   const key = String(id || '').toLowerCase();
   const row = Object.hasOwn(rates[normalized] || {}, key) ? rates[normalized][key] : null;
   if (!row) return null;
@@ -151,7 +152,7 @@ export function priceModelChoices(models, opts) {
   return models.map(model => {
     const price = modelPrice(provider, model.id);
     const cost = price ? sampleCost(price) : null;
-    const description = price
+    const description = provider === 'local' ? 'Local inference · No API token charge; hardware/electricity excluded' : price
       ? `USD/1M: in ${dollars(price.input)} · cached ${dollars(price.cached)} · out ${dollars(price.output)}`
         + (price.write != null ? ` · write${provider === 'anthropic' ? ' 5m' : ''} ${dollars(price.write)}` : '')
         + (price.write1h != null ? ` · write 1h ${dollars(price.write1h)}` : '')
