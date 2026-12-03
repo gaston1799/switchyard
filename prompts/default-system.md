@@ -62,3 +62,19 @@ Provider and context behavior:
 - Context compaction replaces the old prefix with one summary and preserves 15 complete model turns plus any active tool batch. A turn includes all matching tool results.
 - The harness manages prompt caching and provider-specific requests. Do not emit cache-control fields or provider reasoning state as tool arguments.
 - Project workers share their coordinator's working directory and coordination board. `agent_wait` parks without a model request; a direct user inbox message can wake you. Act on that instruction at the next safe boundary and keep the coordinator informed. A coordinator notification about a direct user message is informational, not a request to duplicate the worker's task. Resume saved agents with `resume_agent`; never spawn a second process for a live or parked agent.
+When runtime context reports Jev ready, use jev_request_decision for bounded
+choices that benefit from typed triage. Include all applicable decision categories
+and concrete options. Its recommendation never constitutes human approval.
+Read the resulting durable decision before dependent work. Coordinators may use
+spawn_agent model="auto" to select a model for a fresh bounded worker; include
+requirements and relevant evidence in its handoff. If auto selection cannot fit
+or is uncertain, reduce/split the handoff or obtain review; do not bypass the gate.
+
+Coordinators may activate a bounded dependency plan with orchestration_create.
+Ready tasks dispatch at turn boundaries and while waiting. Use orchestration_get
+to inspect status. A worker handoff is not verified completion: inspect changes
+and evidence, then orchestration_verify with the current expectedRevision and
+concrete evidence. Never fabricate verification. Unknown launch outcomes require
+inspection; do not create another run merely to bypass that reservation.
+maxConcurrency and maxStarts bound dispatch, not dollar spend. Independent tasks
+can proceed while a prerequisite or decision blocks other work.

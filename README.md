@@ -908,3 +908,66 @@ requests that could reduce the remaining balance below USD 3.
 ## License
 
 MIT © 2026 [gaston1799](https://github.com/gaston1799)
+# Jev decisions and automatic worker models
+
+Jev uses the official TypeSafe endpoint, `https://api.typesafe.ai/v1/systemone`.
+Get a token from https://console.typesafe.ai/. Set `TYPESAFE_API_KEY` locally and
+run `switchyard config set-jev-key` to test and save it without placing a secret
+in a command argument. Each new API session tests the token again. Missing,
+rejected, malformed or unavailable responses disable Jev; runtime context reports
+the state. A failed decision call disables it until the next session startup.
+
+With a tested token, `jev_request_decision` accepts project, question, category,
+options and optional affected_tasks. Recommendations become durable decision
+records and route to a live coordinator on the same board, or to the operator
+when there is no coordinator, the requester is a coordinator, or human authority
+is required. Operators inspect these with `switchyard decisions list --authority
+human`. Normal decision tools continue to work without Jev.
+
+Routine auto approval defaults off. `switchyard config jev-auto-approve-routine
+on` enables approval only for the requester's routine decisions with confidence
+at least 0.95. Technical and human-authority decisions retain existing approval
+requirements. Use `off` to disable; restart running sessions after config changes.
+
+Coordinators can use `spawn_agent` with `model: "auto"` for fresh workers. Explicit
+model choices remain unchanged. Auto selection considers authenticated provider
+catalogs, known context windows, vision requirements and reference input/output
+prices. Unknown context/pricing candidates are excluded. The fit estimate counts
+the system prompt, tool schemas, handoff, output reserve and safety margin. Jev
+receives a bounded task/plan packet and candidate metadata, never the full parent
+transcript. Confidence below 0.8 requires review. Automatic selection on resume
+is refused to avoid inheriting an oversized saved transcript.
+
+This integration does not yet learn task success/latency profiles or enforce
+aggregate swarm spending. See durable orchestration below for dependency dispatch.
+Native account backends do not yet expose these new Jev tools. Validate with
+`node --test scripts/self-test-jev.mjs` and the decision/coordination suites.
+
+## Durable orchestration (initial implementation)
+
+API coordinators can call `orchestration_create` with an id and a bounded task
+list. Each task has id, prompt, optional provider/model and dependsOn task IDs.
+Model `auto` uses the tested Jev integration. Plans reject cycles, duplicate IDs
+and missing dependencies. Default maxConcurrency is 2; maxStarts defaults to the
+number of tasks. These are admission limits, not a dollar spending cap. Workers
+launched by this dispatcher have at most eight tool turns under the existing
+harness semantics (including its final wrap-up request).
+
+The coordinator reconciles active plans at turn boundaries and while parked.
+Ready tasks launch with deterministic worker IDs and durable launch intents.
+Handoffs enter review. Use `orchestration_get`, inspect the worker's changes and
+test evidence, then call `orchestration_verify` with id, taskId, expectedRevision
+and concrete evidence. Only verified prerequisites unblock dependent tasks.
+Manual `agent_claim` now enforces task prerequisites too; `agent_handoff` cannot
+self-assign verified status. Existing independent tasks are unaffected.
+
+`orchestration_tick` explicitly reconciles a run. Reloading the same coordinator
+identity continues its active plans. An ambiguous launch is held as
+launch_unknown and consumes its slot/start reservation; inspect it rather than
+retrying automatically. A replacement coordinator can inspect/tick the run, but
+automatic adoption by a different coordinator identity is not implemented yet.
+Coordinator exit stops scheduling, not already running workers. This iteration
+does not add process cancellation, isolated worktrees, plan decomposition,
+monetary accounting, or automatic retry/replanning. Test the deterministic engine
+with `node --test scripts/self-test-orchestration.mjs`; full live swarm validation
+remains on TODO.md before release.

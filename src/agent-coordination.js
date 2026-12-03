@@ -478,6 +478,10 @@ export async function claimTask(root, input = {}) {
   const taskId = validateTaskId(input.taskId);
   const agentId = validateAgentId(input.agentId);
   const task = await readJson(join(p.tasks, `${taskId}.json`));
+  for (const dependency of task.dependsOn || []) {
+    const prerequisite = await readJson(join(p.tasks, `${validateTaskId(dependency)}.json`));
+    if (prerequisite.status !== 'verified') throw new Error(`Task '${taskId}' blocked by unverified prerequisite '${dependency}'.`);
+  }
   const decisionState = await taskDecisionState(root, task);
   if (decisionState.decisionBlockers.length) throw new Error(`Task '${taskId}' blocked by unresolved decisions: ${JSON.stringify(decisionState.decisionBlockers)}`);
   const leaseSeconds = Math.min(Math.max(Number(input.leaseSeconds) || 1800, 30), 86400);
@@ -528,6 +532,7 @@ export async function claimTask(root, input = {}) {
 }
 
 export async function completeTask(root, input = {}) {
+  if (input.status === 'verified') throw new Error('Worker handoff cannot verify its own task.');
   const p = await initializeCoordination(root);
   const taskId = validateTaskId(input.taskId);
   const agentId = validateAgentId(input.agentId);
@@ -552,4 +557,15 @@ export async function completeTask(root, input = {}) {
   await writeJsonAtomic(taskFile, completed);
   await appendEvent(root, "task_handoff", { taskId, agentId, status: completed.status });
   return completed;
+}
+
+export async function verifyBoardTask(root, taskId, evidence, actor) {
+  if (actor?.role !== 'coordinator' || !actor.agentId) throw new Error('Task verification requires a coordinator.');
+  const file = join(paths(root).tasks, `${validateTaskId(taskId)}.json`);
+  const task = await readJson(file);
+  if (!['ready_for_review', 'completed', 'done'].includes(task.status)) throw new Error('Task has no completed handoff to verify.');
+  const decisionState = await taskDecisionState(root, task);
+  if (decisionState.decisionBlockers.length || decisionState.needsRevalidation) throw new Error('Task decisions require revalidation.');
+  await writeJsonAtomic(file, { ...task, status: 'verified', evidence, verifiedBy: actor.agentId, updatedAt: nowIso() });
+  await appendEvent(root, 'task_handoff', { taskId, agentId: actor.agentId, status: 'verified' });
 }

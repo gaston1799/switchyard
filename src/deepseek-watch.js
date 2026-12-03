@@ -64,6 +64,10 @@ import { switchyardDataRoot } from "./data-store.js";
 import { TOOLPACKS, TOOLPACK_DISCOVERY_SCHEMAS, toolpackSchemas, toolpackForTool, slackRequest } from './toolpacks.js';
 import { modelPrice } from './model-pricing.js';
 import { DECISION_TOOL_SCHEMAS, reconcileDecisionNotifications, runDecisionTool, runDecisionsCli } from './decision-tools.js';
+import { loadJev } from './jev.js';
+import { routeModel } from './model-router.js';
+import { requestJevDecision } from './jev-decisions.js';
+import { ORCHESTRATION_TOOLS, createRun, getRun, tickRun, verifyTask, runIds } from './orchestration.js';
 import { runEventsCli } from './event-cli.js';
 import { usageTotals } from './ui/dashboard-model.cjs';
 
@@ -422,6 +426,7 @@ async function runtimeContext(opts = {}) {
     `workspace: ${process.cwd()}`,
     `shell: ${process.env.ComSpec || process.env.SHELL || "unknown"}`,
     `node: ${process.version}`,
+    `jev: ${opts.jev?.publicStatus().status || 'missing'}`,
     ...(capabilities ? [
       `active_provider: ${opts.provider}`,
       `active_model: ${opts.model}`,
@@ -3171,7 +3176,7 @@ function toolSchemas(opts) {
       type: "function",
       function: {
         name: "spawn_agent",
-        description: "COORDINATOR-ONLY. Spawn a NEW agent as a detached background process (non-blocking; this agent keeps working). Give it a short descriptive display_name (for the UI) and a stable agent_id (for routing). Pulls the current working directory and shared --coord-dir. FAILS if agent_id already exists — use resume_agent to resume an existing id instead.",
+        description: "COORDINATOR-ONLY. Spawn a NEW detached agent with a bounded task prompt, display_name and agent_id on this shared board. model=auto uses Jev when its token passed startup testing; explicit models keep manual selection. FAILS for existing agent IDs; use resume_agent instead.",
         parameters: {
           type: "object",
           properties: {
@@ -3227,9 +3232,17 @@ function toolSchemas(opts) {
     }
   );
   schemas.push(...DECISION_TOOL_SCHEMAS);
+  schemas.push(...ORCHESTRATION_TOOLS.filter(tool => tool.function.name === 'orchestration_get' || (opts.agentRole === 'coordinator' && opts.permission !== 'review')));
+  if (opts.jev?.publicStatus().available && opts.permission !== 'review') {
+    schemas.push({ type: 'function', function: { name: 'jev_request_decision',
+      description: 'Request Jev triage of a bounded question. Creates a durable decision and routes uncertainty to a live coordinator or the operator. Cannot grant human approval.',
+      parameters: { type: 'object', properties: { project: { type: 'string' }, question: { type: 'string' },
+        options: { type: 'array', minItems: 2, items: { type: 'string' } }, category: { type: 'array', items: { type: 'string' } },
+        affected_tasks: { type: 'array', items: { type: 'string' } } }, required: ['project', 'question', 'options', 'category'], additionalProperties: false } } });
+  }
   const caps = modelCapabilities(opts.provider, opts.model);
   let available = opts.permission === "review"
-    ? schemas.filter((schema, index) => index < reviewSchemaCount || schema.function?.name?.startsWith("agent_") || ['decision_list', 'decision_get', 'decision_history'].includes(schema.function?.name))
+    ? schemas.filter((schema, index) => index < reviewSchemaCount || schema.function?.name?.startsWith("agent_") || ['decision_list', 'decision_get', 'decision_history', 'orchestration_get'].includes(schema.function?.name))
     : schemas;
   available = available.filter(({ function: tool }) => {
     if (tool.name === "install_skill" && opts.permission === "review") return false;
@@ -4281,6 +4294,19 @@ async function runTool(opts, name, args) {
     throw new Error(`Model '${opts.model}' cannot use native image generation. Use generate_image_openai.`);
   }
   if (name === "get_runtime_context") return runtimeContext(opts);
+  if (name.startsWith('orchestration_')) {
+    if (name === 'orchestration_get') return jsonResult(await getRun(opts.coordDir, args.id));
+    if (opts.permission === 'review') throw new Error('Orchestration mutation blocked in review mode.');
+    const actor = activeAgentRuntime(opts).record;
+    if (name === 'orchestration_create') return jsonResult(await createRun(opts.coordDir, args, actor));
+    if (name === 'orchestration_verify') return jsonResult(await verifyTask(opts.coordDir, args.id, args, actor));
+    if (name === 'orchestration_tick') return jsonResult(await tickRun(opts.coordDir, args.id, actor,
+      input => spawnSwarmAgent({ ...opts, maxToolTurns: Math.min(opts.maxToolTurns ?? 8, 8) }, input, { resume: false })));
+    throw new Error('Unknown orchestration tool.');
+  }
+  if (name === 'jev_request_decision') {
+    return jsonResult(await requestJevDecision(args, opts));
+  }
   if (name.startsWith('decision_')) return jsonResult(await runDecisionTool(name, args, opts));
 
   if (name === "agent_identity") {
@@ -5775,8 +5801,28 @@ async function spawnSwarmAgent(opts, args, { resume }) {
   // coordinator's provider while accepting an independent model, so a GLM model
   // requested by a DeepSeek coordinator was sent to DeepSeek's endpoint and died
   // on "the supported API model names are deepseek-*, but you passed glm-*".
-  const provider = normalizeProvider(args.provider || opts.provider);
-  const model = String(args.model || (provider === opts.provider ? opts.model : "") || providerConfig(provider).model);
+  let provider = normalizeProvider(args.provider || opts.provider);
+  let model = String(args.model || (provider === opts.provider ? opts.model : "") || providerConfig(provider).model);
+  if (model === 'auto') {
+    if (resume) throw new Error('Auto selection is for fresh workers; resume requires an explicit model.');
+    if (!opts.jev?.publicStatus().available) throw new Error('Auto model selection requires a tested Jev token.');
+    const candidates = [];
+    for (const p of args.provider ? [provider] : Object.keys(PROVIDERS)) {
+      if (!await getProviderApiKey(p)) continue;
+      for (const m of await loadProviderModelCatalog(p, p === opts.provider ? { baseUrl: opts.baseUrl } : {}) || []) {
+        candidates.push({ provider: p, model: m });
+      }
+    }
+    const routed = await routeModel(opts.jev, candidates, prompt,
+      { messages: [{ role: 'system', content: await loadSystemPrompt(opts) }, { role: 'user', content: prompt }],
+        tools: toolSchemas(opts), outputTokens: opts.maxTokens || 16384 },
+      JSON.stringify(opts.sessionObject?.plan || []));
+    provider = routed.provider; model = routed.model;
+    opts.sessionObject.modelRouting ||= [];
+    opts.sessionObject.modelRouting.push({ at: new Date().toISOString(), agentId,
+      provider, model, confidence: routed.confidence, estimatedCost: routed.estimatedCost,
+      contextLimit: routed.contextLimit, inputTokens: routed.inputTokens });
+  }
   await assertModelAvailable(provider, model);
   const permission = String(args.permission || "full");
   const coordDir = String(opts.coordDir || coordinationRoot());
@@ -5898,6 +5944,7 @@ async function processAgentTurns(opts, session) {
   if (!namingContinues) return;
   let emptyRecoveryAttempts = 0;
   for (let turn = 0; opts.maxToolTurns === null || turn <= opts.maxToolTurns; turn += 1) {
+    await tickCoordinatorRuns(opts);
     const priorBudget = opts.providerBudget?.checkedAt;
     await refreshApiBudget(opts);
     upsertBudgetContext(session.messages, opts.providerBudget);
@@ -6012,7 +6059,23 @@ async function processAgentTurns(opts, session) {
   if (!opts.noOutput) heading(opts, `tool budget reached (${opts.maxToolTurns}); wrote final response without tools`, "warn");
 }
 
+async function tickCoordinatorRuns(opts) {
+  const actor = opts.agentRuntime?.record;
+  if (actor?.role !== 'coordinator' || opts.permission === 'review') return;
+  for (const id of await runIds(opts.coordDir)) {
+    const previous = await getRun(opts.coordDir, id);
+    if (previous.coordinatorId !== actor.agentId || previous.status !== 'active') continue;
+    const current = await tickRun(opts.coordDir, id, actor, input =>
+      spawnSwarmAgent({ ...opts, maxToolTurns: Math.min(opts.maxToolTurns ?? 8, 8) }, input, { resume: false }));
+    if (current.revision !== previous.revision) await sendAgentMessage(opts.coordDir, {
+      from: 'orchestration', to: actor.agentId, type: 'status',
+      body: `Orchestration ${id} revision ${current.revision}: ${current.status}. Read orchestration_get; verify review handoffs before dependent work. Ambiguous launches require operator inspection.`
+    });
+  }
+}
+
 async function deliverPendingAgentMessages(opts, session, messages = null) {
+  await tickCoordinatorRuns(opts);
   await reconcileDecisionNotifications(opts.coordDir);
   const pending = messages || await readAgentInbox(opts.coordDir, opts.agentId);
   if (!pending.length) return false;
@@ -6149,7 +6212,7 @@ async function waitForCoordinatedMessage(opts, session, request) {
     const result = await waitForAgentMessages(opts.coordDir, opts.agentId, {
       timeoutMs: request.timeoutMs,
       pollMs: 500,
-      beforePoll: () => reconcileDecisionNotifications(opts.coordDir),
+      beforePoll: async () => { await reconcileDecisionNotifications(opts.coordDir); await tickCoordinatorRuns(opts); },
       signal: controller.signal
     });
     if (result.timedOut) {
@@ -6712,6 +6775,24 @@ async function run() {
 
   if (argv[0] === "config") {
     const command = argv[1];
+    if (command === 'set-jev-key') {
+      const token = (process.env.TYPESAFE_API_KEY || argv[2] || '').trim();
+      const client = await loadJev({ token });
+      if (!client.publicStatus().available) throw new Error('Jev credential test failed; no credential saved.');
+      const config = await readConfig();
+      config.jevApiKey = token;
+      await writeConfig(config);
+      process.stdout.write('Jev token tested and saved. Restart sessions to enable Jev.\n');
+      return;
+    }
+    if (command === 'jev-auto-approve-routine') {
+      if (!['on', 'off'].includes(argv[2])) throw new Error('Use config jev-auto-approve-routine on|off');
+      const config = await readConfig();
+      config.jevAutoApproveRoutine = argv[2] === 'on';
+      await writeConfig(config);
+      process.stdout.write(`Jev routine auto approval ${argv[2]}. Restart sessions to apply.\n`);
+      return;
+    }
     if (command === 'set-key' || (typeof command === 'string' && command.startsWith('set-') && command.endsWith('-key'))) {
       const provider = command === "set-key" ? "deepseek" : normalizeProvider(command.slice(4, -4));
       await setProviderApiKey(provider, argv[2] || "");
@@ -6839,6 +6920,9 @@ async function run() {
   // must see models released since it last ran. Failure is non-fatal by
   // construction -- fetchProviderModels returns null instead of throwing.
   await loadProviderModelCatalog(opts.provider, { baseUrl: opts.baseUrl });
+  const jevConfig = await readConfig();
+  opts.jev = await loadJev({ token: process.env.TYPESAFE_API_KEY || jevConfig.jevApiKey });
+  opts.jevAutoApproveRoutine = jevConfig.jevAutoApproveRoutine === true;
   await refreshApiBudget(opts, { force: true });
   if (!hasKnownContextLimit(opts.model)) {
     process.stderr.write(

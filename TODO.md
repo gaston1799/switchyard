@@ -1,5 +1,28 @@
 # DeepSeek Watch TODO
 
+## Next update: durable orchestration and measured routing (2026-12-01)
+
+- [ ] Finish and release the existing Jev integration; preserve token-tested availability and human authority.
+- [ ] Persistent orchestration plans: validate task dependency DAGs, dispatch ready work, and resume without duplicate workers after a crash.
+  - [x] Initial durable DAG store, deterministic launch intents, bounded ready-task dispatch, and same-identity coordinator reload.
+  - [x] Enforce verified task prerequisites in claims; require coordinator verification after worker handoff.
+  - [x] Offline tests for dependency validation, restart, ambiguous launch, and competing dispatchers.
+  - [ ] Live harness end-to-end validation and explicit coordinator adoption/recovery controls.
+- [ ] React to worker/task events, replan bounded work, and verify results before completing dependent work.
+- [ ] Shared concurrency and spending controls: reserve before dispatch, count retries/Jev/worker usage, persist across restarts, and expose exhaustion to the operator.
+  - [x] Per-run concurrency and total-start admission limits; ambiguous launches retain reservations.
+  - [ ] Board-wide concurrency, dollar reservations, actual usage reconciliation and retry/Jev accounting.
+- [ ] Cache-aware routing: classify task factors separately, account for lost prompt caches, and adjust effort before switching models.
+- [ ] Measure success, latency, retries and cost per verified task; compare against a single-agent baseline before enabling learned routing.
+- [ ] Refresh model pricing/context/output limits and verification dates; test GPT-6.2 Responses/prefix semantics and new Anthropic models.
+- [ ] Evaluate provider-native DeepSeek search/file/URL tools while preserving the configured search preference.
+- [ ] Task isolation, cancellation with verified cleanup, and evidence-backed completion inspired by ARTEX worker lifecycle patterns.
+- [ ] End-to-end release checks: dependent workers, coordinator restart, ambiguous launch recovery, cancellation, budget exhaustion and operator escalation.
+
+Implementation started with a dependency-validating durable dispatcher. The above
+release checklist stays open until each behavior has end-to-end evidence. Provider
+model updates and paid benchmark runs are separate from offline scheduler tests.
+
 ## Multi-agent coordination
 
 - [x] Give every running wrapper a stable agent ID, role, mission, heartbeat, and discoverable runtime record.
