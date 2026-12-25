@@ -15,7 +15,7 @@
  */
 
 import { execSync } from "node:child_process";
-import { cpSync, copyFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -28,6 +28,9 @@ const VERSION = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8")).
 mkdirSync(DIST, { recursive: true });
 cpSync(resolve(ROOT, "skills"), resolve(DIST, "skills"), { recursive: true, force: true });
 for (const asset of ["icon.ico", "icon.png", "icon.svg"]) copyFileSync(resolve(ROOT, asset), resolve(DIST, asset));
+
+// Computer Use helper sources are compiled on demand from beside the exe.
+cpSync(resolve(ROOT, "src", "computer_use_helper"), resolve(DIST, "computer_use_helper"), { recursive: true, force: true });
 
 const FUSE = "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2";
 const NODE_EXE = process.execPath;
@@ -118,8 +121,12 @@ const DESKTOP = resolve(ROOT, "dist", "desktop");
 const ELECTRON_DIST = resolve(ROOT, "node_modules", "electron", "dist");
 const APP_ROOT = resolve(DESKTOP, "resources", "app");
 mkdirSync(DESKTOP, { recursive: true });
-if (!readFileSync(resolve(ELECTRON_DIST, "version"), "utf8").trim()) {
-  throw new Error("Electron runtime is missing. Run npm install before building the desktop app.");
+// Electron 42+ has no postinstall step, so npm install does not fetch the runtime.
+if (!existsSync(resolve(ELECTRON_DIST, "version"))) {
+  run("node node_modules/electron/install.js", "download Electron runtime");
+}
+if (!existsSync(resolve(ELECTRON_DIST, "version"))) {
+  throw new Error("Electron runtime download failed. Check the network connection and run the build again.");
 }
 for (const entry of readdirSync(ELECTRON_DIST, { withFileTypes: true })) {
   const source = resolve(ELECTRON_DIST, entry.name);
@@ -138,6 +145,7 @@ for (const asset of ["icon.ico", "icon.png", "icon.svg"]) {
   copyFileSync(resolve(ROOT, asset), resolve(DESKTOP, asset));
 }
 copyFileSync(resolve(DIST, "d.exe"), resolve(DESKTOP, "d.exe"));
+cpSync(resolve(DIST, "computer_use_helper"), resolve(DESKTOP, "computer_use_helper"), { recursive: true, force: true });
 writeFileSync(resolve(APP_ROOT, "package.json"), `${JSON.stringify({
   name: "switchyard-desktop",
   version: VERSION,

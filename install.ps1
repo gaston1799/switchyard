@@ -34,26 +34,26 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-# ── colours ──────────────────────────────────────────────────────────────────
+# -- colours ------------------------------------------------------------------
 
 function Write-Banner {
   Write-Host ""
   Write-Host "  Switchyard installer" -ForegroundColor Cyan
-  Write-Host "  $(('─' * 36))" -ForegroundColor DarkGray
+  Write-Host "  $(('-' * 36))" -ForegroundColor DarkGray
   Write-Host ""
 }
 
-function Write-Step { param([string]$msg) Write-Host "  ▸ $msg" -ForegroundColor Cyan }
-function Write-Ok   { param([string]$msg) Write-Host "  ✓ $msg" -ForegroundColor Green }
+function Write-Step { param([string]$msg) Write-Host "  > $msg" -ForegroundColor Cyan }
+function Write-Ok   { param([string]$msg) Write-Host "  + $msg" -ForegroundColor Green }
 function Write-Warn { param([string]$msg) Write-Host "  ! $msg" -ForegroundColor Yellow }
 function Write-Fail {
   param([string]$msg)
-  Write-Host "  ✕ $msg" -ForegroundColor Red
+  Write-Host "  x $msg" -ForegroundColor Red
   Write-Host ""
   exit 1
 }
 
-# ── helpers ───────────────────────────────────────────────────────────────────
+# -- helpers -------------------------------------------------------------------
 
 function Test-Command {
   param([string]$Name)
@@ -103,12 +103,12 @@ function Invoke-Winget-Install {
     2>&1
   if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335212) {
     # -1978335212 = APPINSTALLER_ERROR_ALREADY_INSTALLED (treat as success)
-    Write-Warn "winget exited $LASTEXITCODE — check output above."
+    Write-Warn "winget exited $LASTEXITCODE - check output above."
   }
   Invoke-Refresh-Path
 }
 
-# ── main ─────────────────────────────────────────────────────────────────────
+# -- main ---------------------------------------------------------------------
 
 Write-Banner
 
@@ -121,12 +121,12 @@ if (-not (Test-Command "winget")) {
 }
 Write-Ok "winget found."
 
-# ── Node.js ──────────────────────────────────────────────────────────────────
+# -- Node.js ------------------------------------------------------------------
 
 Write-Step "Checking Node.js >= 20 (required for standalone exe build)..."
 $nodeMajor = Get-NodeMajor
 if ($nodeMajor -ge 20) {
-  Write-Ok "Node.js v$nodeMajor found — $(& node --version)."
+  Write-Ok "Node.js v$nodeMajor found - $(& node --version)."
 } else {
   if ($nodeMajor -gt 0) {
     Write-Warn "Node.js v$nodeMajor is too old (need >= 20). Upgrading..."
@@ -139,26 +139,26 @@ if ($nodeMajor -ge 20) {
   Write-Ok "Node.js $(& node --version) installed."
 }
 
-# ── Git ───────────────────────────────────────────────────────────────────────
+# -- Git -----------------------------------------------------------------------
 
 Write-Step "Checking Git..."
 if (Test-Command "git") {
-  Write-Ok "Git found — $(& git --version)."
+  Write-Ok "Git found - $(& git --version)."
 } else {
   Invoke-Winget-Install "Git.Git" "Git"
   Invoke-Refresh-Path   # git may update PATH differently from node
   if (-not (Test-Command "git")) {
     Write-Fail "Git install failed. Install manually from https://git-scm.com then re-run."
   }
-  Write-Ok "Git installed — $(& git --version)."
+  Write-Ok "Git installed - $(& git --version)."
 }
 
-# ── source directory ──────────────────────────────────────────────────────────
+# -- source directory ----------------------------------------------------------
 
 $repoDir = $null
 
 if (Test-Path (Join-Path (Get-Location) ".git")) {
-  Write-Ok "Running from inside the repo — using current directory."
+  Write-Ok "Running from inside the repo - using current directory."
   $repoDir = (Get-Location).Path
 } elseif (Test-Path (Join-Path $InstallDir ".git")) {
   Write-Step "Updating existing clone at $InstallDir..."
@@ -176,19 +176,19 @@ if (Test-Path (Join-Path (Get-Location) ".git")) {
 
 Set-Location $repoDir
 
-# ── install dev dependencies (Electron, esbuild, postject) ────────────────────
+# -- install dev dependencies (Electron, esbuild, postject) --------------------
 
 Write-Step "Installing build dependencies..."
 Invoke-Npm -NpmArgs @("install")
 if ($LASTEXITCODE -ne 0) { Write-Fail "npm install failed." }
 
-# ── build standalone CLI exes and the Electron desktop app ────────────────────
+# -- build standalone CLI exes and the Electron desktop app --------------------
 
 Write-Step "Building CLI executables and the Electron desktop app..."
 & node build-exe.js
 if ($LASTEXITCODE -ne 0) { Write-Fail "application build failed." }
 
-# ── install exes to Programs dir and add to PATH ──────────────────────────────
+# -- install exes to Programs dir and add to PATH ------------------------------
 
 $ExeDir = Join-Path $env:LOCALAPPDATA "Programs\dsw"
 Write-Step "Copying executables to $ExeDir..."
@@ -202,7 +202,7 @@ foreach ($alias in $aliases) {
     Copy-Item $src $dest -Force
     Write-Ok "$alias.exe"
   } else {
-    Write-Warn "$alias.exe not found in dist\exe — skipping."
+    Write-Warn "$alias.exe not found in dist\exe - skipping."
   }
 }
 $CliSource = Join-Path $repoDir "dist\exe\switchyard.exe"
@@ -223,6 +223,17 @@ if (Test-Path $BundledSkills) {
 } else {
   Write-Warn "Bundled skills directory not found in dist\exe."
 }
+
+$ComputerHelper = Join-Path $repoDir "dist\exe\computer_use_helper"
+if (Test-Path $ComputerHelper) {
+  Copy-Item $ComputerHelper $ExeDir -Recurse -Force
+  Write-Ok "Computer Use helper"
+}
+
+# A build can succeed and still produce an exe that crashes on startup.
+& (Join-Path $ExeDir "d.exe") --help | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Fail "The installed CLI does not start (d.exe --help exited $LASTEXITCODE)." }
+Write-Ok "CLI starts"
 
 # Terminal entry point; `switchyard app` explicitly opens Electron.
 $CliLauncher = '@echo off' + "`r`n" + '@"%~dp0d.exe" %*' + "`r`n"

@@ -21,7 +21,9 @@ import { switchyardDataRoot } from "./data-store.js";
 import { multimodalResult } from "./multimodal.js";
 import { resolveWorkspacePath } from "./workspace-paths.js";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
+// Standalone builds have no import.meta.url; the helper ships beside the exe.
+const STANDALONE = typeof __SWITCHYARD_STANDALONE__ !== "undefined" && __SWITCHYARD_STANDALONE__;
+const HERE = STANDALONE ? dirname(process.execPath) : dirname(fileURLToPath(import.meta.url));
 const SOURCE_DIR = join(HERE, "computer_use_helper");
 const SOURCE = join(SOURCE_DIR, "ComputerUseHelper.cs");
 const COMPILER = join(SOURCE_DIR, "compile.ps1");

@@ -1,5 +1,16 @@
 # Switchyard releases
 
+## Unreleased
+
+### Fixed
+
+- Fresh Windows installs no longer stop with a missing `electron/dist/version`:
+  Electron 42 has no postinstall step, so the build now downloads the runtime.
+- Standalone executables no longer crash on startup while locating the Computer
+  Use helper, which now ships beside the executables.
+- `install.ps1` is plain ASCII so `install.bat` and Windows PowerShell 5.1 can
+  parse it, and the installer now checks that the installed CLI starts.
+
 ## v0.5.0 - 2026-11-10
 
 ### Added
